@@ -3,8 +3,8 @@ import test from "node:test";
 import { buildSettlementPngCard, resolveSettlementPngLanguages, settlementPngLayout } from "../src/services/activitySettlementPng.ts";
 import { buildSettlementDocument, shareSettlementDocument } from "../src/services/activitySettlementExport.ts";
 
-const currencies = ["HKD", "CNY", "MOP", "TWD", "USD", "JPY", "CAD", "AUD", "NZD", "MYR", "THB", "PHP", "KRW", "SGD", "VND"];
-const wholeUnitCurrencies = ["JPY", "KRW", "VND"];
+import { currencyCodes as currencies, currencies as definitions } from "../src/domain/currencies.ts";
+const wholeUnitCurrencies = currencies.filter((code) => definitions[code].minorDigits === 0);
 
 const snapshot = {
   name: "香港 / Tokyo", createdAt: Date.UTC(2026, 10, 7, 12), currency: "HKD", activityStatus: "completed", status: "unsettled",
@@ -28,7 +28,7 @@ test("S11 Pro PDF and CSV reuse the preview's amounts, language, dates and separ
         assert.ok(csv.content.includes(value));
       }
       assert.ok(pdf.content.includes(card.outstanding));
-      const digits = wholeUnitCurrencies.includes(currency) ? "1001" : "10.01";
+      const digits = definitions[currency].minorDigits === 0 ? "1001" : definitions[currency].minorDigits === 3 ? "1.001" : "10.01";
       assert.ok(csv.content.includes(`"${currency}","${digits}"`));
       assert.ok(csv.content.includes(`"Alex","陳小明","${currency}","${digits}"`));
       assert.match(pdf.content, language === "en" ? /Suggested transfers are not completed payments/ : /轉帳建議不代表已完成付款/);
@@ -149,11 +149,11 @@ test("S11 output language selection leaves the App copy and underlying snapshot 
   assert.equal(resolveSettlementPngLanguages({ appLocale: "zh-HK", selectedOutputLanguage: en.language }).outputLanguage, "en");
 });
 
-test("S11 uses the same snapshot for both output languages and formats all 15 currencies", () => {
+test("S11 uses the same snapshot for both output languages and formats all 154 currencies", () => {
   for (const currency of currencies) {
     const zh = buildSettlementPngCard({ ...snapshot, currency }, "zh-HK");
     const en = buildSettlementPngCard({ ...snapshot, currency }, "en");
-    assert.equal(zh.outstanding, `${currency} ${wholeUnitCurrencies.includes(currency) ? "1,001" : "10.01"}`);
+    assert.equal(zh.outstanding, `${currency} ${wholeUnitCurrencies.includes(currency) ? "1,001" : definitions[currency].minorDigits === 3 ? "1.001" : "10.01"}`);
     assert.ok(zh.currencyLabel.endsWith(` ${currency}`));
     assert.doesNotMatch(zh.currencyLabel, /undefined/);
     assert.equal(zh.outstanding, en.outstanding);

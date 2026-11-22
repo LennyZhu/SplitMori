@@ -1,5 +1,6 @@
+import { currencies, currencyCodes } from "../domain/currencies.ts";
 import type { SQLiteDatabase } from "expo-sqlite";
-import { applyMigration, expandedCurrencySchemaVersion, migrations } from "./migrations.ts";
+import { applyMigration, globalCurrencySchemaVersion, migrations } from "./migrations.ts";
 
 export type SQLiteReader = Pick<SQLiteDatabase, "getFirstAsync" | "getAllAsync">;
 export type SQLiteConnection = SQLiteReader & Pick<SQLiteDatabase, "execAsync" | "runAsync">;
@@ -88,10 +89,10 @@ export async function initializeDatabase(connection: SQLiteConnection, snapshotW
   const database = createDatabase(connection, snapshotWriter);
   try {
     const metadata = await connection.getFirstAsync<{ user_version: number }>("PRAGMA user_version");
-    const rebuildActivities = metadata !== null && metadata.user_version < expandedCurrencySchemaVersion;
+    const rebuildActivities = metadata !== null && metadata.user_version < globalCurrencySchemaVersion;
     try {
       // SQLite requires this before BEGIN when replacing a referenced parent table.
-      // The dedicated connection is still private, and v14 checks all references before COMMIT.
+      // The dedicated connection is still private, and the parent-table migrations check all references before COMMIT.
       if (rebuildActivities) await connection.execAsync("PRAGMA foreign_keys = OFF;");
       await database.write(async (transaction) => {
         const metadata = await transaction.getFirstAsync<{ user_version: number }>("PRAGMA user_version");
@@ -102,6 +103,11 @@ export async function initializeDatabase(connection: SQLiteConnection, snapshotW
         for (let next = version; next < migrations.length; next += 1) {
           await applyMigration(transaction, next);
           await transaction.execAsync(`PRAGMA user_version = ${next + 1}`);
+        }
+        const definitions = await transaction.getAllAsync<{ code: string; minor_digits: number }>("SELECT code, minor_digits FROM currency_definitions");
+        if (definitions.length !== currencyCodes.length || definitions.some((row) => !Object.hasOwn(currencies, row.code)
+          || currencies[row.code as keyof typeof currencies].minorDigits !== row.minor_digits)) {
+          throw new Error("Invalid persisted currency definitions");
         }
       });
     } finally {

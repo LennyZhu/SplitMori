@@ -1,8 +1,12 @@
+import { SQLiteStorage } from "expo-sqlite/kv-store";
+import { commonCurrencies } from "../domain/currencies.ts";
+import { createRecentCurrencyStore } from "../services/appPreferences.ts";
+const recentStore = createRecentCurrencyStore(new SQLiteStorage("splitmori-preferences.db"));
 import { currencyLabels, searchCurrencies, type AppLanguage } from "../services/appPreferences.ts";
 import { useCopy } from "./useCopy.ts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, SectionList, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Currency } from "../domain/money.ts";
@@ -19,6 +23,18 @@ export function CurrencyPicker({ selected, onSelect, onClose }: {
   const [query, setQuery] = useState("");
   const { top, bottom, left, right } = useSafeAreaInsets();
   const options = searchCurrencies(query);
+  const [recent, setRecent] = useState<Currency[]>([]);
+  useEffect(() => {
+    let active = true;
+    void recentStore.load().then((codes) => { if (active) setRecent(codes); }, () => undefined);
+    return () => { active = false; };
+  }, []);
+  const sections = query.trim() ? [{ title: t.language === "en" ? "Search results" : "搜尋結果", data: options }]
+    : [
+      { title: t.language === "en" ? "Common currencies" : "常用貨幣", data: [...commonCurrencies] },
+      ...(recent.length ? [{ title: t.language === "en" ? "Recently used" : "最近使用", data: recent }] : []),
+      { title: t.language === "en" ? "All currencies" : "所有貨幣", data: options },
+    ];
 
   function cancel() {
     Keyboard.dismiss();
@@ -55,38 +71,28 @@ export function CurrencyPicker({ selected, onSelect, onClose }: {
             returnKeyType="search"
             style={styles.search}
           />
-          <ScrollView
-            style={styles.list}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-          >
-            <View accessibilityRole="radiogroup">
-              {options.map((code) => {
-                const name = currencyName(code, t.language);
-                const checked = code === selected;
-                return (
-                  <Pressable
-                    key={code}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked }}
-                    accessibilityLabel={`${code} ${name}`}
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      onSelect(code);
-                    }}
-                    style={({ pressed }) => [styles.option, (checked || pressed) && styles.activeOption]}
-                  >
-                    <Text style={styles.code}>{code}</Text>
-                    <Text style={styles.name}>{name}</Text>
-                    {checked && <Icon name="check" color={colors.accentText} size={22} />}
-                  </Pressable>
-                );
-              })}
-              {options.length === 0 && (
-                <Text accessibilityLiveRegion="polite" style={styles.empty}>{t("找不到符合的幣種。")}</Text>
-              )}
-            </View>
-          </ScrollView>
+          <SectionList
+            style={styles.list} sections={sections} keyExtractor={(code) => code}
+            keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+            stickySectionHeadersEnabled={false} initialNumToRender={16} windowSize={5}
+            renderSectionHeader={({ section }) => <Text style={styles.section}>{section.title}</Text>}
+            ListEmptyComponent={<Text style={styles.empty}>{t("找不到符合的幣種。")}</Text>}
+            renderSectionFooter={() => options.length === 0 ? <Text accessibilityLiveRegion="polite" style={styles.empty}>{t("找不到符合的幣種。")}</Text> : null}
+            renderItem={({ item: code }) => {
+              const name = currencyName(code, t.language);
+              const checked = code === selected;
+              return <Pressable accessibilityRole="radio" accessibilityState={{ checked }}
+                accessibilityLabel={`${code} ${name}`}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  void recentStore.remember(code).catch(() => undefined);
+                  onSelect(code);
+                }} style={({ pressed }) => [styles.option, (checked || pressed) && styles.activeOption]}>
+                <Text style={styles.code}>{code}</Text><Text style={styles.name}>{name}</Text>
+                {checked && <Icon name="check" color={colors.accentText} size={22} />}
+              </Pressable>;
+            }}
+          />
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -108,6 +114,7 @@ const styles = StyleSheet.create({
     minHeight: 46, color: colors.ink, backgroundColor: colors.page, borderRadius: 10,
     borderWidth: 1, borderColor: colors.line, paddingHorizontal: 12, paddingVertical: 8, fontSize: 16,
   },
+  section: { color: colors.muted, fontSize: 13, fontWeight: "600", paddingTop: 12, paddingBottom: 6 },
   list: { flexGrow: 0, flexShrink: 1 },
   option: {
     minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10,

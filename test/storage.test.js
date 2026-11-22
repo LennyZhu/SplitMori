@@ -1,3 +1,4 @@
+import { currencies, currencyCodes } from "../src/domain/currencies.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -1244,7 +1245,7 @@ test("v14 expands the activity currency constraint without changing any v13 ledg
     const before = await snapshot();
     const database = await initializeDatabase(connection);
     assert.deepEqual(await snapshot(), before);
-    assert.equal((await connection.getFirstAsync("PRAGMA user_version")).user_version, expandedCurrencySchemaVersion);
+    assert.equal((await connection.getFirstAsync("PRAGMA user_version")).user_version, migrations.length);
     assert.equal((await connection.getFirstAsync("PRAGMA foreign_keys")).foreign_keys, 1);
     assert.equal(await connection.getFirstAsync("PRAGMA foreign_key_check"), null);
     const ledger = valueOf(await createFinanceRepository(database).getActivityLedger("trip"));
@@ -1253,8 +1254,8 @@ test("v14 expands the activity currency constraint without changing any v13 ledg
       UPDATE activities SET currency = 'CAD' WHERE id = 'trip';
     `)), /FOREIGN KEY constraint/);
     await assert.rejects(database.write((tx) => tx.execAsync(`
-      INSERT INTO activities VALUES ('unsupported', 'Unsupported', 'EUR', 'active', 1, 1);
-    `)), /CHECK constraint/);
+      INSERT INTO activities VALUES ('unsupported', 'Unsupported', 'XXX', 'active', 1, 1);
+    `)), /FOREIGN KEY constraint/);
   } finally {
     connection.close();
   }
@@ -1424,8 +1425,8 @@ test("S13 creates a new activity with the saved USD default and preserves the or
   assert.equal((await activities.getActivity("trip")).currency, "HKD");
 }));
 
-test("currency expansion persists all nine new activity currencies, quick records and formal expenses across reopening", withTestFile(async (path) => {
-  const added = ["CAD", "AUD", "NZD", "MYR", "THB", "PHP", "KRW", "SGD", "VND"];
+test("currency expansion persists all 154 activity currencies, quick records and formal expenses across reopening", withTestFile(async (path) => {
+  const added = currencyCodes;
   let connection = openTestConnection(path);
   try {
     const database = await initializeDatabase(connection);
@@ -1452,13 +1453,13 @@ test("currency expansion persists all nine new activity currencies, quick record
     const savedFinance = createFinanceRepository(reopened);
     const savedQuick = createQuickSplitRepository(reopened);
     for (const currency of added) {
-      const total = { currency, amountMinor: ["KRW", "VND"].includes(currency) ? 100 : 10_000 };
+      const total = { currency, amountMinor: 100 * 10 ** currencies[currency].minorDigits };
       assert.equal((await savedActivities.getActivity(currency)).currency, currency);
       assert.deepEqual(valueOf(await savedFinance.getExpense(currency, `bill-${currency}`)).expense.split.total, total);
       assert.deepEqual(valueOf(await savedQuick.getQuickHistory(`quick-${currency}`)).snapshot.split.total, total);
     }
     const latest = valueOf(await savedQuick.getQuickDraft());
-    assert.deepEqual([latest.input.currency, hydrateQuickSplitDraft(latest.input).finalTotal], ["VND", "100"]);
+    assert.deepEqual([latest.input.currency, hydrateQuickSplitDraft(latest.input).finalTotal], [currencyCodes.at(-1), "100"]);
   } finally {
     connection.close();
   }
@@ -3201,7 +3202,7 @@ test("Batch B restores v12, v13 and current backups with revisions and event his
   const free = createFinanceRepository(live);
   assert.deepEqual(valueOf(await free.listExpenseRevisions("trip", "dinner")).map(({ expense }) => expense.merchantPayment.amountMinor),
     [10_000, 8000]);
-  assert.equal((await live.read((db) => db.getFirstAsync("PRAGMA user_version"))).user_version, expandedCurrencySchemaVersion);
+  assert.equal((await live.read((db) => db.getFirstAsync("PRAGMA user_version"))).user_version, migrations.length);
 
   const v13Path = join(directory, "legacy-v13.sqlite");
   const v13 = openTestConnection(v13Path);
@@ -3230,7 +3231,7 @@ test("Batch B restores v12, v13 and current backups with revisions and event his
   valueOf(await pro.voidMerchantRefund("trip", { id: "refund-void", targetEventId: refund.id, occurredAt: 500 }));
   const before = valueOf(await pro.getActivityLedger("trip"));
   const uri = await exportSource();
-  assert.equal(valueOf(await createBackupService(platform).previewBackup(uri)).manifest.schemaVersion, expandedCurrencySchemaVersion);
+  assert.equal(valueOf(await createBackupService(platform).previewBackup(uri)).manifest.schemaVersion, migrations.length);
   assert.deepEqual(valueOf(await pro.getActivityLedger("trip")), before);
   await restore(uri);
   assert.deepEqual(valueOf(await free.getActivityLedger("trip")), before);
@@ -3348,4 +3349,135 @@ test("Phase 4A keeps the device language and default currency when restoring a l
   } finally {
     prefsDb.close();
   }
+}));
+
+for (const currency of ["KWD", "BHD", "OMR"]) test(`global currency ${currency} preserves payments, refunds, repayments and reviewed corrections through backup restore`, withRestore(async ({
+  live, source, service, exportSource, prepare,
+}) => {
+  const activities = createActivityRepository(source);
+  await activities.completeActivity("trip");
+  const activity = await activities.createActivity({
+    id: "vnd-trip", name: "Vietnam", currency, members: [{ id: "vnd-a", displayName: "A" }, { id: "vnd-b", displayName: "B" }],
+  });
+  const finance = createFinanceRepository(source, () => true, () => true);
+  const editor = {
+    ...createExpenseEditor(activity), finalTotal: "100.000",
+    paymentRows: [{ memberId: "vnd-a", amount: "60.000" }, { memberId: "vnd-b", amount: "40.000" }],
+  };
+  const expenseId = "vnd-dinner";
+  assert.equal(prepareNewExpense(expenseId, "Dinner", { ...editor, finalTotal: "100.0001" }).error.code, "INVALID_AMOUNT_PRECISION");
+  const created = valueOf(prepareNewExpense(expenseId, "Dinner", editor));
+  valueOf(await finance.createExpense(activity.id, 100, created));
+  const refundNow = new Date(200);
+  const refundDetail = await loadExpenseDetail(activity.id, expenseId, source);
+  const refundDraft = { amount: "20.000", recipientId: "vnd-b", date: expenseDateInput(refundNow), note: "" };
+  assert.equal(inspectMerchantRefundDraft({ ...refundDraft, amount: "20.0001" }, refundDetail, refundNow).errors.amount,
+    "INVALID_AMOUNT_PRECISION");
+  const preparedRefund = inspectMerchantRefundDraft(refundDraft, refundDetail, refundNow).prepared;
+  assert.ok(preparedRefund);
+  const review = valueOf(await finance.previewMerchantRefund(activity.id, preparedRefund.occurredAt,
+    { id: "vnd-refund", ...preparedRefund.refund }));
+  assert.deepEqual(review.refund.reductions.map(({ amountMinor }) => amountMinor), [10_000, 10_000]);
+  valueOf(await finance.commitReviewedMerchantRefund(activity.id, review));
+  const repaymentNow = new Date(300);
+  const afterRefund = await loadActivitySettlement(activity.id, source);
+  const repaymentDraft = { amount: "5.000", fromMemberId: "vnd-b", toMemberId: "vnd-a", date: expenseDateInput(repaymentNow), note: "" };
+  assert.equal(inspectRepaymentDraft({ ...repaymentDraft, amount: "5.0001" }, afterRefund, repaymentNow).errors.amount,
+    "INVALID_AMOUNT_PRECISION");
+  const preparedRepayment = inspectRepaymentDraft(repaymentDraft, afterRefund, repaymentNow).prepared;
+  assert.ok(preparedRepayment);
+  valueOf(await finance.recordMemberTransfer(activity.id, preparedRepayment.occurredAt,
+    { id: "vnd-repayment", ...preparedRepayment.transfer }, preparedRepayment.expectedBalances));
+
+  const detail = await loadExpenseDetail(activity.id, expenseId, source);
+  const original = hydrateExpenseEditor(activity, detail.expense);
+  const corrected = valueOf(prepareExpenseEdit(detail.expense, original, {
+    ...original, paymentRows: [{ memberId: "vnd-a", amount: "70.000" }, { memberId: "vnd-b", amount: "30.000" }],
+  }, "Dinner", detail.expenseDate));
+  const impact = valueOf(await finance.previewExpenseCorrection(activity.id, expenseId, corrected, 1));
+  valueOf(await finance.commitReviewedExpenseCorrection(activity.id, {
+    expenseId, expectedVersion: 1, revisionId: "vnd-revision", occurredAt: 400,
+    proposed: impact.expense.after, expectedLedger: impact.ledgerToken, reviewedRefundIds: [review.refund.id],
+  }));
+  const before = valueOf(await finance.getActivityLedger(activity.id));
+  const summary = await loadActivitySettlement(activity.id, source);
+  assert.deepEqual([summary.effectiveMinor, summary.refundMinor, summary.repaymentMinor, summary.outstandingMinor],
+    [80_000n, 20_000n, 5000n, 25_000n]);
+  assert.deepEqual(before.balanceSnapshot.balances.map(({ netBalanceMinor }) => netBalanceMinor), [25_000, -25_000]);
+  assert.deepEqual(before.suggestions, [{ fromMemberId: "vnd-b", toMemberId: "vnd-a", currency, amountMinor: 25_000 }]);
+
+  const { confirmation } = await prepare(await exportSource());
+  assert.deepEqual(await service.restoreBackup({ confirmation, confirmed: true }), { status: "restored" });
+  assert.equal((await createActivityRepository(live).getActivity(activity.id)).currency, currency);
+  assert.deepEqual(valueOf(await createFinanceRepository(live).getActivityLedger(activity.id)), before);
+  const restoredFinance = createFinanceRepository(live);
+  valueOf(await restoredFinance.voidMemberTransfer(activity.id, { id: "void-transfer", targetEventId: "vnd-repayment", occurredAt: 500 }));
+  valueOf(await restoredFinance.voidMerchantRefund(activity.id, { id: "void-refund", targetEventId: "vnd-refund", occurredAt: 600 }));
+  const voided = valueOf(await restoredFinance.getActivityLedger(activity.id));
+  assert.deepEqual(voided.balanceSnapshot.balances.map(({ netBalanceMinor }) => netBalanceMinor), [20_000, -20_000]);
+  assert.equal(voided.events.filter((event) => event.kind === "financialVoid").length, 2);
+}));
+
+
+test("v15 upgrades a genuine v14 ledger without changing any prior row and rejects unknown currencies", withTestFile(async path => {
+  const c=openTestConnection(path);
+  try {
+    await seedV13Payments(c); await c.execAsync("PRAGMA foreign_keys=OFF"); await applyMigration(c,13); await c.execAsync("PRAGMA user_version=14");
+    const tables=(await c.getAllAsync("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name")).map(x=>x.name);
+    const snapshot=()=>Promise.all(tables.map(t=>c.getAllAsync(`SELECT * FROM ${t} ORDER BY rowid`)));
+    const before=await snapshot();
+    const db=await initializeDatabase(c);
+    assert.deepEqual(await snapshot(),before);
+    assert.equal((await c.getFirstAsync("SELECT count(*) AS n FROM currency_definitions")).n,154);
+    assert.equal((await c.getFirstAsync("PRAGMA user_version")).user_version,15);
+    assert.equal(await c.getFirstAsync("PRAGMA foreign_key_check"),null);
+    await assert.rejects(db.write(tx=>tx.execAsync("INSERT INTO activities VALUES ('bad','Bad','ZZZ','active',1,1)")),/FOREIGN KEY/);
+  } finally {c.close();}
+}));
+test("v15 failure after the rebuild rolls back schema, data and version and restores foreign keys", withTestFile(async path => {
+  const c=openTestConnection(path);
+  try {
+    await seedV13Payments(c); await c.execAsync("PRAGMA foreign_keys=OFF"); await applyMigration(c,13); await c.execAsync("PRAGMA user_version=14");
+    const before=await c.getAllAsync("SELECT * FROM activities");
+    const failing={...c,execAsync:async sql=>{await c.execAsync(sql);if(sql.includes("CREATE TABLE activities_v15"))throw new Error("injected after rebuild");}};
+    await assert.rejects(initializeDatabase(failing),/injected after rebuild/);
+    assert.deepEqual(await c.getAllAsync("SELECT * FROM activities"),before);
+    assert.equal((await c.getFirstAsync("PRAGMA user_version")).user_version,14);
+    assert.equal(await c.getFirstAsync("SELECT name FROM sqlite_schema WHERE name='currency_definitions'"),null);
+    assert.equal((await c.getFirstAsync("PRAGMA foreign_keys")).foreign_keys,1);
+    assert.equal(await c.getFirstAsync("PRAGMA foreign_key_check"),null);
+  } finally {c.close();}
+}));
+test("v15 backup inspection rejects altered precisions and unknown catalog definitions", withTestFile(async path=>{
+  const c=openTestConnection(path);
+  try {
+    await initializeDatabase(c);
+    assert.equal((await inspectBackupDatabase(backupPlatform(path),c)).ok,true);
+    await c.execAsync("UPDATE currency_definitions SET minor_digits=2 WHERE code='KWD'");
+    assert.equal((await inspectBackupDatabase(backupPlatform(path),c)).error.code,"BACKUP_SCHEMA_MISMATCH");
+    await c.execAsync("UPDATE currency_definitions SET minor_digits=3 WHERE code='KWD'; INSERT INTO currency_definitions VALUES ('ZZZ',2)");
+    assert.equal((await inspectBackupDatabase(backupPlatform(path),c)).error.code,"BACKUP_SCHEMA_MISMATCH");
+  } finally {c.close();}
+}));
+test("1.0 v14 backup restores to v15 with all ledger facts intact",withRestore(async({directory,service,prepare,live})=>{
+  const path=join(directory,"v14.sqlite");const c=openTestConnection(path);
+  try {await seedV13Payments(c);await c.execAsync("PRAGMA foreign_keys=OFF");await applyMigration(c,13);await c.execAsync("PRAGMA user_version=14");}finally{c.close();}
+  const bytes=readFileSync(path);const file=join(directory,"v14.splitmori-backup");
+  writeBackup(file,{formatVersion:1,schemaVersion:14,createdAt:null,byteLength:bytes.length,sha256:sha256(bytes),assets:[]},bytes);
+  const {confirmation}=await prepare(file);
+  assert.deepEqual(await service.restoreBackup({confirmation,confirmed:true}),{status:"restored"});
+  const ledger=valueOf(await createFinanceRepository(live).getActivityLedger("trip"));
+  assert.deepEqual(ledger.balanceSnapshot.balances.map(x=>x.netBalanceMinor),[3000,-3000]);
+  assert.equal((await live.read(c=>c.getFirstAsync("PRAGMA user_version"))).user_version,15);
+}));
+
+test("restore rejects a validly hashed v15 backup with corrupted currency precision and preserves the live ledger",withRestore(async({directory,live,service,exportSource})=>{
+  const before=valueOf(await createFinanceRepository(live).getActivityLedger("old"));
+  const {manifest,payload}=unpackBackup(await exportSource());
+  const path=join(directory,"wrong-precision.sqlite");writeFileSync(path,payload);
+  const c=openTestConnection(path);try{await c.execAsync("UPDATE currency_definitions SET minor_digits=2 WHERE code='KWD'");}finally{c.close();}
+  const bytes=readFileSync(path);const file=join(directory,"wrong-precision.splitmori-backup");
+  writeBackup(file,{...manifest,byteLength:bytes.length,sha256:sha256(bytes)},bytes);
+  assert.deepEqual(await service.prepareRestore(pathToFileURL(file).href),{status:"validation-failed",code:"BACKUP_SCHEMA_MISMATCH"});
+  assert.deepEqual(valueOf(await createFinanceRepository(live).getActivityLedger("old")),before);
 }));

@@ -1,3 +1,4 @@
+import { amountPlaceholder as currencyPlaceholder } from "../domain/currencies.ts";
 import { useCopy } from "./useCopy.ts";
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
@@ -5,7 +6,7 @@ import {
   Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { minorDigits, parseAmount, type Currency } from "../domain/money.ts";
+import { parseAmount, type Currency } from "../domain/money.ts";
 import {
   addEditorMember, calculateQuickSplitEditor, editorMemberName, removeEditorMember,
   type EditorError, type EditorField, type QuickSplitEditorState, type QuickSplitPreview,
@@ -99,7 +100,7 @@ export function QuickSplitScreen({ onBack, onResult, focusPayer, defaultCurrency
   const chrome = useRef({ header: 0, footer: 0 });
   const { top } = useSafeAreaInsets();
   const details = editor.chargeMode === "details";
-  const amountPlaceholder = minorDigits[editor.currency] === 0 ? "0" : "0.00";
+  const amountPlaceholder = currencyPlaceholder(editor.currency);
   const busy = loading || discarding;
   const editable = !busy && draftError !== "load";
 

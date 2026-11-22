@@ -5,23 +5,8 @@ export type LanguagePreference = "system" | AppLanguage;
 export type AppPreferences = { language: LanguagePreference; defaultCurrency: Currency };
 export const defaultAppPreferences: AppPreferences = { language: "system", defaultCurrency: "HKD" };
 
-export const currencyLabels = {
-  HKD: { "zh-HK": "港幣", en: "Hong Kong dollar" },
-  USD: { "zh-HK": "美元", en: "US dollar" },
-  CNY: { "zh-HK": "人民幣", en: "Chinese yuan" },
-  MOP: { "zh-HK": "澳門元", en: "Macanese pataca" },
-  TWD: { "zh-HK": "新台幣", en: "New Taiwan dollar" },
-  JPY: { "zh-HK": "日圓", en: "Japanese yen" },
-  CAD: { "zh-HK": "加元", en: "Canadian dollar" },
-  AUD: { "zh-HK": "澳元", en: "Australian dollar" },
-  NZD: { "zh-HK": "紐西蘭元", en: "New Zealand dollar" },
-  MYR: { "zh-HK": "馬來西亞令吉", en: "Malaysian ringgit" },
-  THB: { "zh-HK": "泰銖", en: "Thai baht" },
-  PHP: { "zh-HK": "菲律賓披索", en: "Philippine peso" },
-  KRW: { "zh-HK": "韓圜", en: "South Korean won" },
-  SGD: { "zh-HK": "新加坡元", en: "Singapore dollar" },
-  VND: { "zh-HK": "越南盾", en: "Vietnamese dong" },
-} satisfies Record<Currency, Record<AppLanguage, string>>;
+export { currencies as currencyLabels } from "../domain/currencies.ts";
+import { currencies as currencyLabels } from "../domain/currencies.ts";
 
 const currencyAliases: Partial<Record<Currency, readonly string[]>> = {
   HKD: ["港元"], MOP: ["澳門幣"], TWD: ["新臺幣", "台幣", "臺幣"], USD: ["美金"], JPY: ["日元", "日幣"],
@@ -31,6 +16,7 @@ const currencyAliases: Partial<Record<Currency, readonly string[]>> = {
 
 export function searchCurrencies(query: string): Currency[] {
   const term = query.trim().toUpperCase();
+  if (isCurrency(term)) return [term];
   return (Object.keys(currencyLabels) as Currency[]).filter((code) => {
     const names = currencyLabels[code];
     return code.includes(term) || names.en.toUpperCase().includes(term) || names["zh-HK"].includes(term)
@@ -85,6 +71,30 @@ export function createAppPreferencesStore(storage: PreferencesStorage) {
         throw new Error("Unsupported app preferences");
       }
       return storage.setItem(key, JSON.stringify(preferences));
+    },
+  };
+}
+
+/** Device-only metadata, independent of the replaceable ledger and global defaults. */
+export function createRecentCurrencyStore(storage: PreferencesStorage) {
+  const recentKey = "recent-currencies";
+  let pending = Promise.resolve();
+  async function load(): Promise<Currency[]> {
+    const raw = await storage.getItem(recentKey);
+    try {
+      const values: unknown = JSON.parse(raw ?? "[]");
+      return Array.isArray(values) ? [...new Set(values.filter(isCurrency))].slice(0, 5) : [];
+    } catch { return []; }
+  }
+  return {
+    load,
+    remember(code: Currency) {
+      const work = pending.then(async () => {
+        if (!isCurrency(code)) return;
+        await storage.setItem(recentKey, JSON.stringify([code, ...(await load()).filter((item) => item !== code)].slice(0, 5)));
+      });
+      pending = work.catch(() => undefined);
+      return work;
     },
   };
 }

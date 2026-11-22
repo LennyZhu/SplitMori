@@ -1,0 +1,25 @@
+﻿code,iso_english_name,minor_digits,exclusion_reason
+BOV,Mvdol,2,SIX IsFund=true; fund/accounting unit
+CHE,WIR Euro,2,SIX IsFund=true; fund/accounting unit
+CHW,WIR Franc,2,SIX IsFund=true; fund/accounting unit
+CLF,Unidad de Fomento,4,SIX IsFund=true; fund/accounting unit
+COU,Unidad de Valor Real,2,SIX IsFund=true; fund/accounting unit
+MXV,Mexican Unidad de Inversion (UDI),2,SIX IsFund=true; fund/accounting unit
+USN,US Dollar (Next day),2,SIX IsFund=true; fund/accounting unit
+UYI,Uruguay Peso en Unidades Indexadas (UI),0,SIX IsFund=true; fund/accounting unit
+UYW,Unidad Previsional,4,SIX IsFund=true; fund/accounting unit
+VED,Bolívar Soberano,2,Internal-purpose code; keep VES for ordinary consumer split (Bundesbank source)
+XAD,Arab Accounting Dinar,2,SIX IsFund=true; fund/accounting unit
+XAG,Silver,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XAU,Gold,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XBA,Bond Markets Unit European Composite Unit (EURCO),N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XBB,Bond Markets Unit European Monetary Unit (E.M.U.-6),N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XBC,Bond Markets Unit European Unit of Account 9 (E.U.A.-9),N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XBD,Bond Markets Unit European Unit of Account 17 (E.U.A.-17),N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XDR,SDR (Special Drawing Right),N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XPD,Palladium,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XPT,Platinum,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XSU,Sucre,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XTS,Codes specifically reserved for testing purposes,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XUA,ADB Unit of Account,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"
+XXX,The codes assigned for transactions where no currency is involved,N.A.,"No currency minor unit: metal, accounting, test or no-currency code"

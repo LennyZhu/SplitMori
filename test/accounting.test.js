@@ -40,7 +40,7 @@ test("money round-trips exactly at the supported currency scales and safe intege
   assert.equal(valueOf(formatAmount(max)), "90071992547409.91");
   assert.equal(valueOf(parseAmount("9007199254740991", "VND")).amountMinor, Number.MAX_SAFE_INTEGER);
   assert.equal(valueOf(formatAmount({ currency: "VND", amountMinor: Number.MAX_SAFE_INTEGER })), "9007199254740991");
-  for (const code of ["EUR", "GBP"]) assert.equal(isCurrency(code), false);
+  for (const code of ["XXX", "VED"]) assert.equal(isCurrency(code), false);
 });
 
 test("money rejects invalid syntax, precision, negative amounts and overflow", () => {
@@ -535,7 +535,7 @@ test("settlement rejects invalid balances, duplicate members and conflicting cur
   assert.equal(valueOf(suggestTransfers(input))[0].amountMinor, max);
 
   for (const [overrides, code, field] of [
-    [{ currency: "EUR" }, "UNSUPPORTED_CURRENCY", "currency"],
+    [{ currency: "XXX" }, "UNSUPPORTED_CURRENCY", "currency"],
     [{ balances: [debtor, { ...creditor, currency: "HKD" }] }, "CURRENCY_MISMATCH", "currency"],
     [{ balances: [debtor, { ...creditor, memberId: "a" }] }, "DUPLICATE_MEMBER_ID", "memberIds"],
     [{ balances: [{ ...debtor, netBalanceMinor: -1.5 }, creditor] }, "INVALID_AMOUNT", "netBalanceMinor"],

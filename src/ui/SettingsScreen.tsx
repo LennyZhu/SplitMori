@@ -1,7 +1,7 @@
+import { CurrencyPicker } from "./CurrencyPicker.tsx";
 import Constants from "expo-constants";
 import { useContext, useState } from "react";
 import { Text, View } from "react-native";
-import type { Currency } from "../domain/money.ts";
 import { currencyLabels, type AppLanguage, type AppPreferences, type LanguagePreference } from "../services/appPreferences.ts";
 import { proEntitlement } from "../services/storeKitExpo.ts";
 import { AppLanguageContext } from "./AppLanguageContext.ts";
@@ -29,6 +29,7 @@ export function SettingsScreen({ preferences, systemLanguage, saving, preference
   const { openPro } = usePro();
   const { status, lastKnownPro, product, purchase } = useProSnapshot();
   const [page, setPage] = useState<"main" | "language" | "currency" | "backup" | "about">("main");
+  const [currencyPicker, setCurrencyPicker] = useState(false);
   const [restoreRequested, setRestoreRequested] = useState(false);
   const restoreUnavailable = product.status === "unsupported" || product.status === "unconfigured";
   const storeBusy = purchase === "purchasing" || purchase === "restoring";
@@ -46,13 +47,15 @@ export function SettingsScreen({ preferences, systemLanguage, saving, preference
   return (
     <SettingsPage key={page} title={page === "main" ? copy.settings : copy[page]} backLabel={copy.back}
       onBack={back} busy={saving} busyLabel={copy.working}>
+      {currencyPicker && <CurrencyPicker selected={currentCurrency} onClose={() => setCurrencyPicker(false)}
+        onSelect={(currency) => { setCurrencyPicker(false); if (!saving) void onSave({ ...preferences, defaultCurrency: currency }); }} />}
       {preferenceError && <SettingsNote alert>{preferenceError === "load" ? copy.loadPreferencesFailed : copy.savePreferencesFailed}</SettingsNote>}
       {page === "main" && <>
         <SettingsGroup title={copy.general}>
           <SettingsRow title={copy.language} icon="globe" detail={preferences.language === "system"
             ? `${copy.system} · ${languageNames[language]}` : languageLabel(preferences.language)} onPress={() => setPage("language")} />
           <SettingsRow title={copy.currency} icon="coins" detail={`${currentCurrency} · ${currencyLabels[currentCurrency][language]}`}
-            onPress={() => setPage("currency")} divider />
+            onPress={() => setCurrencyPicker(true)} divider />
         </SettingsGroup>
         <SettingsGroup title={copy.data}>
           <SettingsRow title={copy.backup} detail={copy.backupSubtitle} icon="database" onPress={() => setPage("backup")} />
@@ -83,15 +86,6 @@ export function SettingsScreen({ preferences, systemLanguage, saving, preference
             disabled={saving} onPress={() => { if (option !== preferences.language) void onSave({ ...preferences, language: option }); }} />)}
         </SettingsGroup>
         <SettingsNote>{copy.languageNote}</SettingsNote>
-      </>}
-      {page === "currency" && <>
-        <Text style={styles.body}>{copy.currencyIntro}</Text>
-        <SettingsGroup>
-          {(Object.keys(currencyLabels) as Currency[]).map((currency, index) => <SettingsRow key={currency} title={currency}
-            detail={currencyLabels[currency][language]} selected={currentCurrency === currency} divider={index > 0}
-            compact horizontal disabled={saving} onPress={() => { if (currency !== currentCurrency) void onSave({ ...preferences, defaultCurrency: currency }); }} />)}
-        </SettingsGroup>
-        <SettingsNote>{copy.currencyNote}</SettingsNote>
       </>}
       {page === "about" && <>
         <View style={styles.inline}>

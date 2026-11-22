@@ -1,3 +1,4 @@
+import { currencies, currencyCodes } from "../domain/currencies.ts";
 import { backupSnapshotName, getLocalDatabase, type LocalDatabase, type SQLiteConnection } from "../data/database.ts";
 import { validateStoredLedgers } from "../data/finance.ts";
 import { applyMigration, migrations, multiPayerSchemaVersion } from "../data/migrations.ts";
@@ -320,6 +321,13 @@ export async function inspectBackupDatabase(
     if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") return reject("BACKUP_INTEGRITY_FAILED");
     step = "schema";
     if (!await schemaMatches(platform, db, version)) return reject("BACKUP_SCHEMA_MISMATCH");
+    if (version >= 15) {
+      const definitions = await db.getAllAsync<{ code: string; minor_digits: number }>("SELECT code, minor_digits FROM currency_definitions");
+      if (definitions.length !== currencyCodes.length || definitions.some((row) =>
+        !Object.hasOwn(currencies, row.code) || currencies[row.code as keyof typeof currencies].minorDigits !== row.minor_digits)) {
+        return reject("BACKUP_SCHEMA_MISMATCH");
+      }
+    }
     step = "foreign-keys";
     if (await db.getFirstAsync("PRAGMA foreign_key_check")) return reject("BACKUP_FOREIGN_KEYS_FAILED");
     step = "ledger";

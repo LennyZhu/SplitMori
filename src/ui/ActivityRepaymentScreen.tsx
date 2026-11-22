@@ -1,3 +1,4 @@
+import { amountPlaceholder } from "../domain/currencies.ts";
 import { formatUiDate } from "../services/localizedCopy.ts";
 import type { Copy } from "../services/localizedCopy.ts";
 import { useCopy } from "./useCopy.ts";
@@ -318,7 +319,7 @@ export function ActivityRepaymentScreen({ activityId, suggestion, onBack }: {
             </Field>
             <Field label={t("還款金額 ({0}) *", data.activity.currency)} error={attempted ? formMessage(t, "amount", inspection?.errors.amount) : undefined}>
               <TextInput accessibilityLabel={t("還款金額，{0}", data.activity.currency)} keyboardType="decimal-pad" onFocus={onFocus}
-                value={draft.amount} onChangeText={(value) => change("amount", value)} editable={!saving}
+                placeholder={amountPlaceholder(data.activity.currency)} placeholderTextColor={colors.muted} value={draft.amount} onChangeText={(value) => change("amount", value)} editable={!saving}
                 style={[styles.control, styles.input, styles.moneyInput]} />
               <Text style={styles.caption}>{t("最高可記錄 {0}（依雙方目前餘額）", formatResultMoney(data.activity.currency, limit))}</Text>
             </Field>

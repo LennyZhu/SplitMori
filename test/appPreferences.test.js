@@ -1,3 +1,4 @@
+import { currencyCodes } from "../src/domain/currencies.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +39,7 @@ test("S13 follows the device on first launch and persists language and currency 
       assert.equal(createQuickSplitEditor(saved.defaultCurrency).currency, "USD");
       assert.equal(resolveAppLanguage(saved.language, [device]), language);
     }
-    for (const defaultCurrency of ["CAD", "AUD", "NZD", "MYR", "THB", "PHP", "KRW", "SGD", "VND"]) {
+    for (const defaultCurrency of currencyCodes) {
       await connection.store.save({ language: "en", defaultCurrency });
       connection.close();
       connection = openPreferences(path);
@@ -62,16 +63,17 @@ test("S13 passes the resolved language to S11 and keeps PNG selection independen
   }
 });
 
-test("S13 and the currency picker expose exactly 15 currencies with bilingual search", () => {
+test("S13 and the currency picker expose exactly 154 currencies with bilingual search", () => {
   const codes = ["HKD", "USD", "CNY", "MOP", "TWD", "JPY", "CAD", "AUD", "NZD", "MYR", "THB", "PHP", "KRW", "SGD", "VND"];
-  assert.deepEqual(searchCurrencies(""), codes);
+  assert.equal(searchCurrencies("").length, 154);
+  assert.ok(codes.every((code) => searchCurrencies("").includes(code)));
   for (const code of codes) {
     assert.deepEqual(searchCurrencies(` ${code.toLowerCase()} `), [code]);
     assert.ok(searchCurrencies(currencyLabels[code]["zh-HK"]).includes(code));
     assert.ok(searchCurrencies(currencyLabels[code].en).includes(code));
   }
   assert.deepEqual(searchCurrencies("韓元"), ["KRW"]);
-  assert.deepEqual(searchCurrencies("EUR"), []);
+  assert.deepEqual(searchCurrencies("EUR"), ["EUR"]);
 });
 
 test("S13 uses CAD for a new quick split and preserves an existing HKD draft", () => {
