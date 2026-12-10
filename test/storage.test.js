@@ -1,3 +1,5 @@
+import { createExpenseTemplateRepository } from "../src/data/expenseTemplates.ts";
+import { duplicateExpenseDraft, filterExpenses, templateFields } from "../src/services/expenseManagement.ts";
 import { currencies, currencyCodes } from "../src/domain/currencies.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -1244,7 +1246,8 @@ test("v14 expands the activity currency constraint without changing any v13 ledg
     const snapshot = () => Promise.all(tables.map((name) => connection.getAllAsync(`SELECT * FROM ${name} ORDER BY rowid`)));
     const before = await snapshot();
     const database = await initializeDatabase(connection);
-    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual((await snapshot()).map((rows, index) => ["expenses", "expense_revisions"].includes(tables[index])
+      ? rows.map(({ note, ...row }) => { assert.equal(note, null); return row; }) : rows), before);
     assert.equal((await connection.getFirstAsync("PRAGMA user_version")).user_version, migrations.length);
     assert.equal((await connection.getFirstAsync("PRAGMA foreign_keys")).foreign_keys, 1);
     assert.equal(await connection.getFirstAsync("PRAGMA foreign_key_check"), null);
@@ -3427,9 +3430,10 @@ test("v15 upgrades a genuine v14 ledger without changing any prior row and rejec
     const snapshot=()=>Promise.all(tables.map(t=>c.getAllAsync(`SELECT * FROM ${t} ORDER BY rowid`)));
     const before=await snapshot();
     const db=await initializeDatabase(c);
-    assert.deepEqual(await snapshot(),before);
+    assert.deepEqual((await snapshot()).map((rows, index) => ["expenses", "expense_revisions"].includes(tables[index])
+      ? rows.map(({ note, ...row }) => { assert.equal(note, null); return row; }) : rows), before);
     assert.equal((await c.getFirstAsync("SELECT count(*) AS n FROM currency_definitions")).n,154);
-    assert.equal((await c.getFirstAsync("PRAGMA user_version")).user_version,15);
+    assert.equal((await c.getFirstAsync("PRAGMA user_version")).user_version,migrations.length);
     assert.equal(await c.getFirstAsync("PRAGMA foreign_key_check"),null);
     await assert.rejects(db.write(tx=>tx.execAsync("INSERT INTO activities VALUES ('bad','Bad','ZZZ','active',1,1)")),/FOREIGN KEY/);
   } finally {c.close();}
@@ -3459,7 +3463,7 @@ test("v15 backup inspection rejects altered precisions and unknown catalog defin
     assert.equal((await inspectBackupDatabase(backupPlatform(path),c)).error.code,"BACKUP_SCHEMA_MISMATCH");
   } finally {c.close();}
 }));
-test("1.0 v14 backup restores to v15 with all ledger facts intact",withRestore(async({directory,service,prepare,live})=>{
+test("1.0 v14 backup restores to the latest schema with all ledger facts intact",withRestore(async({directory,service,prepare,live})=>{
   const path=join(directory,"v14.sqlite");const c=openTestConnection(path);
   try {await seedV13Payments(c);await c.execAsync("PRAGMA foreign_keys=OFF");await applyMigration(c,13);await c.execAsync("PRAGMA user_version=14");}finally{c.close();}
   const bytes=readFileSync(path);const file=join(directory,"v14.splitmori-backup");
@@ -3468,10 +3472,10 @@ test("1.0 v14 backup restores to v15 with all ledger facts intact",withRestore(a
   assert.deepEqual(await service.restoreBackup({confirmation,confirmed:true}),{status:"restored"});
   const ledger=valueOf(await createFinanceRepository(live).getActivityLedger("trip"));
   assert.deepEqual(ledger.balanceSnapshot.balances.map(x=>x.netBalanceMinor),[3000,-3000]);
-  assert.equal((await live.read(c=>c.getFirstAsync("PRAGMA user_version"))).user_version,15);
+  assert.equal((await live.read(c=>c.getFirstAsync("PRAGMA user_version"))).user_version,migrations.length);
 }));
 
-test("restore rejects a validly hashed v15 backup with corrupted currency precision and preserves the live ledger",withRestore(async({directory,live,service,exportSource})=>{
+test("restore rejects a validly hashed backup with corrupted currency precision and preserves the live ledger",withRestore(async({directory,live,service,exportSource})=>{
   const before=valueOf(await createFinanceRepository(live).getActivityLedger("old"));
   const {manifest,payload}=unpackBackup(await exportSource());
   const path=join(directory,"wrong-precision.sqlite");writeFileSync(path,payload);
@@ -3480,4 +3484,171 @@ test("restore rejects a validly hashed v15 backup with corrupted currency precis
   writeBackup(file,{...manifest,byteLength:bytes.length,sha256:sha256(bytes)},bytes);
   assert.deepEqual(await service.prepareRestore(pathToFileURL(file).href),{status:"validation-failed",code:"BACKUP_SCHEMA_MISMATCH"});
   assert.deepEqual(valueOf(await createFinanceRepository(live).getActivityLedger("old")),before);
+}));
+
+test("duplicate uses the latest gross amount and note, creates no events until saved, and preserves original history", withFinance(
+  async (finance, activities, database) => {
+    valueOf(await finance.createExpense("trip", 100, { ...expense(), name: "晚餐", note: "Original" }));
+    valueOf(await finance.recordMerchantRefund("trip", 200, refund));
+    valueOf(await finance.commitExpenseCorrection("trip", correction(8000, {
+      reviewedRefundIds: [refund.id], proposed: { ...expense("dinner", 8000), name: "晚餐新版", note: "Revised" },
+    })));
+    const source = valueOf(await finance.getExpense("trip", "dinner"));
+    const activity = await activities.getActivity("trip");
+    const before = valueOf(await finance.getActivityLedger("trip"));
+    const draft = duplicateExpenseDraft(activity, source.expense);
+    assert.equal(draft.editor.finalTotal, "80.00");
+    assert.equal(draft.name, "晚餐新版");
+    assert.equal(draft.note, "Revised");
+    assert.deepEqual(valueOf(await finance.getActivityLedger("trip")), before);
+    const prepared = valueOf(prepareNewExpense("copy", draft.name, draft.editor));
+    const request = { ...prepared, note: draft.note };
+    const [first, retry] = await Promise.all([finance.createExpense("trip", 400, request), finance.createExpense("trip", 400, request)]);
+    assert.deepEqual(valueOf(first), valueOf(retry));
+    assert.deepEqual(valueOf(await finance.getExpense("trip", "dinner")), source);
+    const duplicate = valueOf(await finance.getExpense("trip", "copy"));
+    assert.equal(duplicate.currentVersion, 1);
+    assert.deepEqual(duplicate.refunds, []);
+    assert.equal(duplicate.expense.note, "Revised");
+    const detail = await loadActivityDetail("trip", database);
+    assert.deepEqual([detail.grossMinor, detail.refundMinor, detail.effectiveMinor], [16000n, 2000n, 14000n]);
+    assert.deepEqual(filterExpenses(detail.expenses, "晚餐", "z", "highest").map(({ id }) => id), ["copy", "dinner"]);
+    assert.deepEqual(filterExpenses(detail.expenses, "rEViSED", "z", "lowest").map(({ id }) => id), ["dinner", "copy"]);
+    assert.deepEqual(filterExpenses(detail.expenses, "", "a", "newest"), []);
+    assert.deepEqual(filterExpenses(detail.expenses, "", "", "oldest").map(({ id }) => id), ["dinner", "copy"]);
+    assert.equal(filterExpenses(detail.expenses, "", "", "newest").length, 2);
+    assert.deepEqual(await loadActivityDetail("trip", database), detail);
+  },
+));
+
+test("duplicate requires valid member choices and still uses verified multi-payer and activity guards", withFinance(
+  async (finance, activities) => {
+    const activity = await activities.getActivity("trip");
+    const advanced = multiPayerExpense(6000, 4000);
+    const missing = duplicateExpenseDraft({ ...activity, members: activity.members.slice(0, 1) }, advanced);
+    assert.equal(missing.needsReview, true);
+    assert.equal(missing.editor.merchantPayerId, undefined);
+    assert.ok(missing.editor.members.every(({ included }) => !included));
+    const draft = duplicateExpenseDraft(activity, advanced);
+    const prepared = valueOf(prepareNewExpense("copy-pro", "Copy", draft.editor));
+    assert.equal((await finance.createExpense("trip", 100, prepared)).error.code, "PRO_REQUIRED");
+    const custom = valueOf(prepareNewExpense("custom-source", "Custom", {
+      ...createExpenseEditor(activity), finalTotal: "100", merchantPayerId: "z",
+      mode: "custom", customKind: "fixed", customValues: { z: "40", a: "60" },
+    }));
+    const customDraft = duplicateExpenseDraft(activity, custom);
+    assert.equal(customDraft.editor.mode, "custom");
+    const copy = valueOf(prepareNewExpense("custom-copy", customDraft.name, customDraft.editor));
+    assert.equal((await finance.createExpense("trip", 100, copy)).error.code, "PRO_REQUIRED");
+    await activities.completeActivity("trip");
+    assert.equal(duplicateExpenseDraft(await activities.getActivity("trip"), advanced), undefined);
+    assert.equal((await finance.createExpense("trip", 100, expense("closed"))).error.code, "ACTIVITY_COMPLETED");
+    assert.deepEqual(valueOf(await finance.listEvents("trip")), []);
+  },
+));
+
+test("templates persist, only prefill matching currency amounts, and delete independently of expenses", withTestFile(async (path) => {
+  let connection = openTestConnection(path);
+  try {
+    let db = await initializeDatabase(connection);
+    let templates = createExpenseTemplateRepository(db);
+    const amount = { currency: "KWD", amountMinor: 1001 };
+    assert.equal(await templates.create("one", "Coffee", amount, 1), "created");
+    const [justSaved] = await createExpenseTemplateRepository(db).list();
+    assert.deepEqual(templateFields(justSaved, "KWD"), { name: "Coffee", amount: "1.001" });
+    assert.deepEqual(templateFields(justSaved, "HKD"), { name: "Coffee", amount: undefined });
+    assert.equal(await templates.create("duplicate", "COFFEE", amount, 2), "existing");
+    await templates.rename("one", "Morning Coffee", 3);
+    await createActivityRepository(db).createActivity({ id: "trip", name: "Trip", currency: "HKD",
+      members: [{ id: "z", displayName: "Alex" }, { id: "a", displayName: "Bo" }] });
+    valueOf(await createFinanceRepository(db).createExpense("trip", 100, expense()));
+    connection.close();
+    connection = openTestConnection(path);
+    db = await initializeDatabase(connection);
+    templates = createExpenseTemplateRepository(db);
+    const [row] = await templates.list();
+    assert.deepEqual(row, { id: "one", name: "Morning Coffee", amount, createdAt: 1, updatedAt: 3 });
+    assert.deepEqual(templateFields(row, "KWD"), { name: "Morning Coffee", amount: "1.001" });
+    assert.deepEqual(templateFields(row, "HKD"), { name: "Morning Coffee", amount: undefined });
+    const finance = createFinanceRepository(db);
+    const before = valueOf(await finance.getActivityLedger("trip"));
+    await templates.remove(row.id);
+    assert.deepEqual(await templates.list(), []);
+    assert.deepEqual(valueOf(await finance.getActivityLedger("trip")), before);
+  } finally { connection.close(); }
+}));
+
+test("schema v16 backup restores templates, and a v15 backup restores with an empty template collection", withRestore(
+  async ({ directory, source, live, service, exportSource, prepare }) => {
+    await createExpenseTemplateRepository(source).create("taxi", "Taxi", { currency: "JPY", amountMinor: 1000 });
+    const restore = async (file) => {
+      const { confirmation } = await prepare(file);
+      assert.deepEqual(await service.restoreBackup({ confirmation, confirmed: true }), { status: "restored" });
+    };
+    await restore(await exportSource());
+    assert.equal((await createExpenseTemplateRepository(live).list())[0].name, "Taxi");
+    const path = join(directory, "v15.sqlite");
+    const connection = openTestConnection(path);
+    try {
+      await seedV13Payments(connection);
+      await connection.execAsync("PRAGMA foreign_keys=OFF");
+      await applyMigration(connection, 13);
+      await applyMigration(connection, 14);
+      await connection.execAsync("PRAGMA user_version=15");
+    } finally { connection.close(); }
+    const bytes = readFileSync(path);
+    const file = join(directory, "v15.splitmori-backup");
+    writeBackup(file, { formatVersion: 1, schemaVersion: 15, createdAt: null, byteLength: bytes.length, sha256: sha256(bytes), assets: [] }, bytes);
+    await restore(file);
+    assert.deepEqual(await createExpenseTemplateRepository(live).list(), []);
+    assert.deepEqual(valueOf(await createFinanceRepository(live).getActivityLedger("trip")).balanceSnapshot.balances
+      .map(({ netBalanceMinor }) => netBalanceMinor), [3000, -3000]);
+  },
+));
+
+test("consecutive formal entry uses fresh defaults and preserves totals through invalid and repeated submissions", withFinance(
+  async (finance, activities) => {
+    const activity = await activities.getActivity("trip");
+    const first = valueOf(prepareNewExpense("first", "Dinner", {
+      ...createExpenseEditor(activity), finalTotal: "11.01", merchantPayerId: "z",
+    }));
+    valueOf(await finance.createExpense("trip", 100, first));
+    const fresh = createExpenseEditor(activity);
+    assert.equal(fresh.finalTotal, "");
+    assert.equal(fresh.merchantPayerId, undefined);
+    assert.equal(fresh.mode, "equal");
+    assert.equal(prepareNewExpense("next", "Coffee", { ...fresh, finalTotal: "4.00" }).error.code, "MISSING_MERCHANT_PAYMENT");
+    assert.equal(valueOf(await finance.listEvents("trip")).length, 1);
+    const next = valueOf(prepareNewExpense("next", "Coffee", { ...fresh, finalTotal: "4.00", merchantPayerId: "a" }));
+    const bad = { ...next, merchantPayment: { memberId: "missing", currency: "HKD", amountMinor: 400 } };
+    assert.equal((await finance.createExpense("trip", 200, bad)).ok, false);
+    assert.equal(valueOf(await finance.listEvents("trip")).length, 1);
+    for (const attempt of await Promise.all([finance.createExpense("trip", 200, next), finance.createExpense("trip", 200, next)])) valueOf(attempt);
+    const ledger = valueOf(await finance.getActivityLedger("trip"));
+    assert.equal(ledger.events.length, 2);
+    assert.equal(ledger.balanceSnapshot.effectiveExpenses.reduce((sum, row) => sum + row.effectiveTotalMinor, 0), 1501);
+    assert.equal(ledger.balanceSnapshot.balances.reduce((sum, row) => sum + row.netBalanceMinor, 0), 0);
+  },
+));
+
+test("failed v16 migration rolls back template table and note columns without changing the v15 ledger", withTestFile(async (path) => {
+  const connection = openTestConnection(path);
+  try {
+    await seedV13Payments(connection);
+    await connection.execAsync("PRAGMA foreign_keys=OFF");
+    await applyMigration(connection, 13);
+    await applyMigration(connection, 14);
+    await connection.execAsync("PRAGMA user_version=15");
+    const before = await connection.getAllAsync("SELECT * FROM expenses ORDER BY id");
+    const fault = { ...connection, async execAsync(sql) {
+      await connection.execAsync(sql);
+      if (sql.includes("CREATE TABLE expense_templates")) throw new Error("injected template migration failure");
+    } };
+    await assert.rejects(initializeDatabase(fault), /injected template migration failure/);
+    assert.equal((await connection.getFirstAsync("PRAGMA user_version")).user_version, 15);
+    assert.deepEqual(await connection.getAllAsync("SELECT * FROM expenses ORDER BY id"), before);
+    assert.equal(await connection.getFirstAsync("SELECT name FROM sqlite_schema WHERE name='expense_templates'"), null);
+    assert.equal(await connection.getFirstAsync("PRAGMA foreign_key_check"), null);
+    assert.equal((await connection.getFirstAsync("PRAGMA foreign_keys")).foreign_keys, 1);
+  } finally { connection.close(); }
 }));

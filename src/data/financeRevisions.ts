@@ -32,6 +32,7 @@ type RevisionRow = {
   expenseId: string;
   expenseName: string | null;
   expenseDate: number | null;
+  note: string | null;
   splitInput: string | null;
   currency: Currency;
   amountMinor: number;
@@ -65,6 +66,7 @@ export async function readExpenseRevisions(
            ${schemaVersion >= 9 ? "COALESCE(r.name, e.name)" : schemaVersion >= 7 ? "e.name" : "NULL"} AS expenseName,
            ${schemaVersion >= 9 ? "r.expense_date" : "NULL"} AS expenseDate,
            ${schemaVersion >= 9 ? "r.split_input" : "NULL"} AS splitInput,
+           ${schemaVersion >= 16 ? "COALESCE(r.note, e.note)" : "NULL"} AS note,
            r.currency, r.amount_minor AS amountMinor, r.split_mode AS splitMode,
            r.allocation_version AS allocationVersion, ${multiPayer ? "NULL" : "r.payer_id"} AS payerId,
            ${multiPayer ? "NULL" : "r.paid_minor"} AS paidMinor,
@@ -78,7 +80,7 @@ export async function readExpenseRevisions(
   let previousId: string | undefined;
   let allocations: Allocation[] = [];
   for (const row of rows) {
-    const { id, version, occurredAt, sequence, expenseId, expenseName, expenseDate, splitInput, currency, amountMinor, splitMode, allocationVersion,
+    const { id, version, occurredAt, sequence, expenseId, expenseName, expenseDate, splitInput, note, currency, amountMinor, splitMode, allocationVersion,
       payerId, paidMinor, memberId, shareMinor } = row;
     if (memberId === null || shareMinor === null) throw new Error(`Missing allocations for expense revision ${id}`);
     if (id !== previousId) {
@@ -88,6 +90,7 @@ export async function readExpenseRevisions(
       allocations = [];
       revisions.push({ kind: "expenseRevision", id, version, occurredAt, sequence, expense: {
         id: expenseId, splitMode, allocationVersion, ...(expenseName === null ? {} : { name: expenseName }),
+        ...(note === null ? {} : { note }),
         ...(expenseDate === null ? {} : { expenseDate }),
         ...(splitInput === null ? {} : { splitInput: JSON.parse(splitInput) as QuickSplitInput }),
         split: { total: { currency, amountMinor }, allocations },
@@ -106,15 +109,15 @@ export async function insertExpenseRevision(
     readonly refundReview: string;
   },
 ): Promise<StoredExpenseRevision> {
-  const { split, splitMode, allocationVersion, name, expenseDate, splitInput } = expense;
+  const { split, splitMode, allocationVersion, name, expenseDate, splitInput, note } = expense;
   const { currency, amountMinor } = split.total;
   const row = await transaction.getFirstAsync<{ sequence: number }>(`
     INSERT INTO expense_revisions (sequence, id, activity_id, expense_id, version, occurred_at,
-      currency, amount_minor, split_mode, allocation_version, reviewed_refund_ids, name, expense_date, split_input)
-    VALUES (${nextFinanceSequence}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING sequence
+      currency, amount_minor, split_mode, allocation_version, reviewed_refund_ids, name, expense_date, split_input, note)
+    VALUES (${nextFinanceSequence}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING sequence
   `, id, activityId, expense.id, version, occurredAt, currency, amountMinor, splitMode,
   allocationVersion, refundReview, name ?? null, expenseDate ?? null,
-  splitInput === undefined ? null : JSON.stringify(splitInput));
+  splitInput === undefined ? null : JSON.stringify(splitInput), note ?? null);
   if (!row) throw new Error("Expense revision was not inserted");
 
   const shares = new Map(split.allocations.map(({ memberId, amountMinor }) => [memberId, amountMinor]));

@@ -63,7 +63,7 @@ type Route =
   | { name: Tab }
   | { name: "settings"; restored?: boolean; recoveryRequired?: boolean }
   | { name: "createActivity"; origin: ActivityOrigin }
-  | { name: "createExpense"; previous: ActivityDetailRoute }
+  | { name: "createExpense"; previous: ActivityDetailRoute; duplicateId?: string }
   | { name: "expenseDetails"; expenseId: string; previous: ActivityDetailRoute }
   | { name: "activityMembers"; previous: ActivityDetailRoute }
   | ActivitySettlementRoute
@@ -157,11 +157,12 @@ function App() {
       onViewSettlement={(initialTab) => setRoute({ name: "activitySettlement", previous: route, initialTab })}
     />
   ) : route.name === "createExpense" ? (
-    <CreateExpenseScreen key={route.previous.id} activityId={route.previous.id}
-      onBack={() => setRoute(route.previous)} onSaved={() => setRoute(route.previous)} />
+    <CreateExpenseScreen key={route.duplicateId ?? route.previous.id} activityId={route.previous.id} duplicateId={route.duplicateId}
+      onBack={() => setRoute(route.duplicateId ? { name: "expenseDetails", expenseId: route.duplicateId, previous: route.previous } : route.previous)} onSaved={() => setRoute(route.previous)} />
   ) : route.name === "expenseDetails" ? (
     <ExpenseCorrectionScreen key={route.expenseId} activityId={route.previous.id} expenseId={route.expenseId}
       onBack={() => setRoute(route.previous)}
+      onDuplicate={() => setRoute({ name: "createExpense", previous: route.previous, duplicateId: route.expenseId })}
       onViewSettlement={() => setRoute({ name: "activitySettlement", previous: route.previous })} />
   ) : route.name === "activityMembers" ? (
     <ActivityMembersScreen key={route.previous.id} activityId={route.previous.id} onBack={() => setRoute(route.previous)} />

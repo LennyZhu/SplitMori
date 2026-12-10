@@ -502,6 +502,22 @@ export const migrations = [
   ALTER TABLE activities_v15 RENAME TO activities;
   CREATE UNIQUE INDEX activities_id_currency ON activities(id, currency);
   `,
+  `
+  ALTER TABLE expenses ADD COLUMN note TEXT CHECK (note IS NULL OR length(note) <= 500);
+  ALTER TABLE expense_revisions ADD COLUMN note TEXT CHECK (note IS NULL OR length(note) <= 500);
+  CREATE TABLE expense_templates (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(id)) > 0),
+    name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 160),
+    amount_minor INTEGER CHECK (amount_minor BETWEEN 0 AND 9007199254740991),
+    currency TEXT REFERENCES currency_definitions(code) ON DELETE RESTRICT,
+    created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 8640000000000000),
+    updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN created_at AND 8640000000000000),
+    CHECK ((amount_minor IS NULL) = (currency IS NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX expense_templates_content
+    ON expense_templates(name COLLATE NOCASE, coalesce(currency, ''), coalesce(amount_minor, -1));
+  CREATE INDEX expense_templates_recent ON expense_templates(updated_at DESC, id);
+  `,
 ] as const;
 
 export async function applyMigration(

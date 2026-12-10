@@ -25,6 +25,7 @@ export type FinanceExpense = Expense & {
   readonly name?: string;
   /** The bill date is separate from the audit event's position in the ledger. */
   readonly expenseDate?: number;
+  readonly note?: string;
   readonly splitInput?: QuickSplitInput;
   readonly splitMode: typeof splitModes[number];
   readonly allocationVersion: number;
@@ -258,6 +259,7 @@ type EventRow = {
   expenseCurrency: Currency | null;
   expenseName: string | null;
   expenseDate: number | null;
+  expenseNote: string | null;
   splitInput: string | null;
   splitMode: FinanceExpense["splitMode"] | null;
   allocationVersion: number | null;
@@ -300,8 +302,9 @@ export function expenseEditBlocker(status: ActivityStatus, activeCount: number, 
 function correctionReplacement(previous: FinanceExpense, proposed: FinanceExpense): FinanceExpense {
   const name = proposed.name ?? previous.name;
   const expenseDate = proposed.expenseDate ?? previous.expenseDate;
+  const note = proposed.note ?? previous.note;
   // The submitted preview already contains the inherited fields. Normalize both paths identically.
-  return copyExpense({ ...proposed, ...(name === undefined ? {} : { name }), ...(expenseDate === undefined ? {} : { expenseDate }) });
+  return copyExpense({ ...proposed, ...(note === undefined ? {} : { note }), ...(name === undefined ? {} : { name }), ...(expenseDate === undefined ? {} : { expenseDate }) });
 }
 
 function groupAllocations(rows: readonly (Allocation & { ownerId: string })[]): Map<string, Allocation[]> {
@@ -323,6 +326,7 @@ async function readEvents(connection: SQLiteReader, activity: ActivityContext, s
            e.currency AS expenseCurrency, ${schemaVersion >= 7 ? "e.name" : "NULL"} AS expenseName,
            ${schemaVersion >= 9 ? "e.expense_date" : "NULL"} AS expenseDate,
            ${schemaVersion >= 9 ? "e.split_input" : "NULL"} AS splitInput,
+           ${schemaVersion >= 16 ? "e.note" : "NULL"} AS expenseNote,
            e.split_mode AS splitMode, e.allocation_version AS allocationVersion,
            r.expense_id AS expenseId, r.recipient_id AS recipientId,
            t.from_member_id AS fromMemberId, t.to_member_id AS toMemberId,
@@ -365,6 +369,7 @@ async function readEvents(connection: SQLiteReader, activity: ActivityContext, s
           ...order, kind, expense: {
             id, splitMode: row.splitMode, allocationVersion: row.allocationVersion,
             ...(row.expenseName === null ? {} : { name: row.expenseName }),
+            ...(row.expenseNote === null ? {} : { note: row.expenseNote }),
             ...(row.expenseDate === null ? {} : { expenseDate: row.expenseDate }),
             ...(row.splitInput === null ? {} : { splitInput: JSON.parse(row.splitInput) as QuickSplitInput }),
             split: { total: { currency: row.expenseCurrency, amountMinor }, allocations: expenseAllocations },
@@ -440,7 +445,7 @@ function sameEvent(saved: FinanceEvent, requested: FinanceEvent): boolean {
 
 function sameExpense(original: FinanceExpense, input: FinanceExpense): boolean {
   return original.id === input.id
-    && original.name === input.name && original.expenseDate === input.expenseDate
+    && original.note === input.note && original.name === input.name && original.expenseDate === input.expenseDate
     && JSON.stringify(original.splitInput) === JSON.stringify(input.splitInput)
     && original.splitMode === input.splitMode && original.allocationVersion === input.allocationVersion
     && original.split.total.currency === input.split.total.currency
@@ -466,6 +471,9 @@ function validateSplitSnapshot(expense: FinanceExpense) {
   }
   if (expense.name !== undefined && (typeof expense.name !== "string" || expense.name.trim() === "")) {
     return failure("INVALID_EXPENSE_NAME", "expenseName");
+  }
+  if (expense.note !== undefined && (typeof expense.note !== "string" || Array.from(expense.note).length > 500)) {
+    return failure("INVALID_SPLIT_SNAPSHOT", "allocations");
   }
   if (expense.expenseDate !== undefined && (!Number.isSafeInteger(expense.expenseDate) || expense.expenseDate < 0
     || !Number.isFinite(new Date(expense.expenseDate).getTime()))) return failure("INVALID_EVENT_TIME", "occurredAt");
@@ -500,13 +508,13 @@ async function insertEvent(
 
   if (event.kind === "expense") {
     const { expense } = event;
-    const { split, splitMode, allocationVersion, name, expenseDate, splitInput } = expense;
+    const { split, splitMode, allocationVersion, name, expenseDate, splitInput, note } = expense;
     const { currency, amountMinor } = split.total;
     await transaction.runAsync(`
-      INSERT INTO expenses (id, activity_id, currency, amount_minor, split_mode, allocation_version, name, expense_date, split_input)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO expenses (id, activity_id, currency, amount_minor, split_mode, allocation_version, name, expense_date, split_input, note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, id, activityId, currency, amountMinor, splitMode, allocationVersion, name ?? null, expenseDate ?? null,
-    splitInput === undefined ? null : JSON.stringify(splitInput));
+    splitInput === undefined ? null : JSON.stringify(splitInput), note ?? null);
 
     const amounts = new Map(split.allocations.map((allocation) => [allocation.memberId, allocation.amountMinor]));
     const allocations: Allocation[] = [];
@@ -529,6 +537,7 @@ async function insertEvent(
     return {
       ...order, kind: "expense", expense: {
         id, splitMode, allocationVersion,
+        ...(note === undefined ? {} : { note }),
         ...(name === undefined ? {} : { name }), ...(expenseDate === undefined ? {} : { expenseDate }),
         ...(splitInput === undefined ? {} : { splitInput }),
         split: { total: { currency, amountMinor }, allocations },

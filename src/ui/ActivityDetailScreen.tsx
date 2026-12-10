@@ -1,9 +1,10 @@
+import { filterExpenses, type ExpenseOrder } from "../services/expenseManagement.ts";
 import { formatUiDate, splitModeLabel } from "../services/localizedCopy.ts";
 import type { Copy } from "../services/localizedCopy.ts";
 import { useCopy } from "./useCopy.ts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useDeferredValue, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View,
+  ActivityIndicator, Alert, AppState, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { ActiveActivityLimitError, createActivityRepository, type ActivityCreationBlocker } from "../data/activities.ts";
 import { getLocalDatabase } from "../data/database.ts";
@@ -69,6 +70,18 @@ export function ActivityDetailScreen({ activityId, onBack, onViewExisting, onAdd
   const [working, setWorking] = useState(false);
   const [blocker, setBlocker] = useState<ActivityCreationBlocker>();
   const [showHistory, setShowHistory] = useState(false);
+  const [query, setQuery] = useState("");
+  const [payer, setPayer] = useState("");
+  const [order, setOrder] = useState<ExpenseOrder>("newest");
+  const [showFilters, setShowFilters] = useState(false);
+  const deferredQuery = useDeferredValue(query);
+  const expenseRows = data?.expenses;
+  const visibleExpenses = useMemo(() => filterExpenses(expenseRows ?? [], deferredQuery, payer, order),
+    [expenseRows, deferredQuery, payer, order]);
+  const orders = [
+    ["newest", t("最新優先")], ["oldest", t("最早優先")],
+    ["highest", t("有效金額由高至低")], ["lowest", t("有效金額由低至高")],
+  ] as const;
   const latest = useRef(0);
   const mounted = useRef(false);
   const pending = useRef(false);
@@ -149,10 +162,12 @@ export function ActivityDetailScreen({ activityId, onBack, onViewExisting, onAdd
             onPress={confirmCompletion} style={styles.iconButton}><Icon name="more" size={24} /></Pressable>}
         </View>
       </View>
-      <ScrollView
+      <FlatList
         style={styles.screen} contentContainerStyle={styles.content}
+        data={visibleExpenses} keyExtractor={(expense) => expense.id}
+        keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={loading && data != null} onRefresh={reload} tintColor={colors.ink} />}
-      >
+        ListHeaderComponent={<>
         {loading && data == null && <View style={styles.inline}><ActivityIndicator color={colors.ink} /><Text style={styles.caption}>{t("正在讀取活動…")}</Text></View>}
         {(loadError || actionError) && (
           <View style={[styles.card, styles.inset]}>
@@ -224,40 +239,66 @@ export function ActivityDetailScreen({ activityId, onBack, onViewExisting, onAdd
               </View>
             </Section>
             <Section title={t("費用（{0}）", data.expenses.length)}>
-              {hasExpenses ? (
-                <>
-                  <View style={styles.card}>
-                    {data.expenses.map((expense, index) => (
-                      <Pressable key={expense.id} accessibilityRole="button" accessibilityHint={t("開啟費用詳情")}
-                        onPress={() => onViewExpense(expense.id)}
-                        style={({ pressed }) => [styles.row, index > 0 && styles.divider, pressed && styles.pressed]}>
-                        <View style={styles.tile}><Icon name="receipt" size={17} /></View>
-                        <View style={styles.fill}>
-                          <View style={styles.expenseTitle}>
-                            <Text style={styles.strong}>{expense.name}</Text>
-                            {expense.refundMinor > 0 && <Text style={styles.refundBadge}>{t("有退款")}</Text>}
-                          </View>
-                          <Text style={styles.caption}>{expense.payerName}{" " + t("付款 ·") + " "}{splitModeLabel(t, expense.splitMode)}</Text>
-                          <Text style={styles.caption}>{displayDate(t, expense.occurredAt)}</Text>
-                        </View>
-                        <View style={styles.expenseMoney}>
-                          <Text style={[styles.strong, styles.number]}>{money(expense.effectiveMinor)}</Text>
-                          <Text style={styles.caption}>{t("有效金額")}</Text>
-                        </View>
-                        <Icon name="next" size={16} color={colors.muted} />
-                      </Pressable>
-                    ))}
-                  </View>
-                </>
-              ) : (
-                <View style={[styles.card, styles.empty]}>
-                  <EmptyActivityMark />
-                  <Text style={styles.strong}>{t("尚未新增任何費用")}</Text>
-                  <Text style={styles.caption}>{active ? t("開始記錄本次活動的共同費用。") : t("這個活動沒有費用紀錄。")}</Text>
+              {hasExpenses ? <>
+                <TextInput accessibilityLabel={t("搜尋費用名稱或備註")} placeholder={t("搜尋費用名稱或備註")}
+                  placeholderTextColor={colors.muted} value={query} onChangeText={setQuery} style={styles.search} />
+                <View style={styles.amountRow}>
+                  <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFilters }}
+                    style={styles.textButton} onPress={() => setShowFilters(!showFilters)}>
+                    <Text style={styles.link}>{t("篩選及排序")}</Text>
+                    <Icon name={showFilters ? "down" : "next"} size={14} />
+                  </Pressable>
+                  {!!(query || payer || order !== "newest") && <Pressable accessibilityRole="button" style={styles.textButton}
+                    onPress={() => { setQuery(""); setPayer(""); setOrder("newest"); }}>
+                    <Text style={styles.link}>{t("清除篩選")}</Text>
+                  </Pressable>}
                 </View>
-              )}
+                {showFilters && <>
+                  <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.filterOptions}>
+                    {[{ id: "", displayName: t("全部付款人") }, ...data.activity.members].map(({ id, displayName }) =>
+                      <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: payer === id }}
+                        style={[styles.filterChip, payer === id && styles.selectedChip]} onPress={() => setPayer(id)}>
+                        <Text style={[styles.text, payer === id && styles.selectedLabel]}>{displayName}</Text>
+                      </Pressable>)}
+                  </ScrollView>
+                  <View style={styles.sortOptions}>{orders.map(([key, label]) =>
+                    <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: order === key }}
+                      style={[styles.filterChip, order === key && styles.selectedChip]} onPress={() => setOrder(key)}>
+                      <Text style={[styles.text, order === key && styles.selectedLabel]}>{label}</Text>
+                    </Pressable>)}</View>
+                </>}
+              </> : <View style={[styles.card, styles.empty]}>
+                <EmptyActivityMark />
+                <Text style={styles.strong}>{t("尚未新增任何費用")}</Text>
+                <Text style={styles.caption}>{active ? t("開始記錄本次活動的共同費用。") : t("這個活動沒有費用紀錄。")}</Text>
+              </View>}
             </Section>
-
+          </>
+        )}
+        </>}
+        renderItem={({ item: expense }) => (
+            <Pressable accessibilityRole="button" accessibilityHint={t("開啟費用詳情")}
+              onPress={() => onViewExpense(expense.id)}
+              style={({ pressed }) => [styles.card, styles.row, styles.expenseListRow, pressed && styles.pressed]}>
+              <View style={styles.tile}><Icon name="receipt" size={17} /></View>
+              <View style={styles.fill}>
+                <View style={styles.expenseTitle}>
+                  <Text style={styles.strong}>{expense.name}</Text>
+                  {expense.refundMinor > 0 && <Text style={styles.refundBadge}>{t("有退款")}</Text>}
+                </View>
+                <Text style={styles.caption}>{expense.payerName}{" " + t("付款 ·") + " "}{splitModeLabel(t, expense.splitMode)}</Text>
+                {!!expense.note && <Text numberOfLines={2} style={styles.caption}>{expense.note}</Text>}
+                <Text style={styles.caption}>{displayDate(t, expense.occurredAt)}</Text>
+              </View>
+              <View style={styles.expenseMoney}>
+                <Text style={[styles.strong, styles.number]}>{money(expense.effectiveMinor)}</Text>
+                <Text style={styles.caption}>{t("有效金額")}</Text>
+              </View>
+              <Icon name="next" size={16} color={colors.muted} />
+            </Pressable>
+        )}
+        ListEmptyComponent={hasExpenses ? <Text style={[styles.caption, styles.inset]}>{t("沒有符合條件的費用。")}</Text> : undefined}
+        ListFooterComponent={data ? <>
             {data.history.length > 0 && (
               <View style={styles.section}>
                 <Pressable accessibilityRole="button" accessibilityState={{ expanded: showHistory }} onPress={() => setShowHistory(!showHistory)}
@@ -278,9 +319,8 @@ export function ActivityDetailScreen({ activityId, onBack, onViewExisting, onAdd
                 </View>}
               </View>
             )}
-          </>
-        )}
-      </ScrollView>
+        </> : undefined}
+      />
       {data && (
         <View style={styles.footer}>
           <View style={styles.footerActions}>
@@ -337,6 +377,15 @@ const styles = StyleSheet.create({
   divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
   tile: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center", backgroundColor: colors.quiet },
   fill: { flexGrow: 1, flexShrink: 1, flexBasis: 85, gap: 3 },
+  search: { color: colors.ink, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line,
+    borderRadius: 12, paddingHorizontal: 12, minHeight: 46, fontSize: 16 },
+  filterOptions: { gap: 8 },
+  sortOptions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  filterChip: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderColor: colors.line,
+    borderRadius: 12, paddingHorizontal: 12, backgroundColor: colors.surface },
+  selectedChip: { backgroundColor: colors.ink, borderColor: colors.ink },
+  selectedLabel: { color: colors.onPrimary },
+  expenseListRow: { marginBottom: 6 },
   expenseTitle: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 },
   expenseMoney: { alignItems: "flex-end", gap: 2 },
   refundBadge: { color: colors.muted, backgroundColor: colors.quiet, paddingHorizontal: 5, paddingVertical: 2, borderRadius: 6, fontSize: 11 },

@@ -1,3 +1,6 @@
+import { ExpenseTemplatesEntry, ExpenseTemplatesSheet } from "./ExpenseTemplatesSheet.tsx";
+import { duplicateExpenseDraft, templateFields } from "../services/expenseManagement.ts";
+import { loadExpenseDetail } from "../services/expenseDetail.ts";
 import { amountPlaceholder as currencyPlaceholder } from "../domain/currencies.ts";
 import { formatUiCount, formatUiDate } from "../services/localizedCopy.ts";
 import type { Copy } from "../services/localizedCopy.ts";
@@ -101,8 +104,8 @@ type EditExpenseForm = {
   readonly onPreview: (proposed: FinanceExpense) => Promise<string | undefined>;
 };
 
-export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
-  activityId: string; onBack: () => void;
+export function CreateExpenseScreen({ activityId, onBack, onSaved, edit, duplicateId }: {
+  activityId: string; duplicateId?: string; onBack: () => void;
 } & ({ onSaved: () => void; edit?: never } | { onSaved?: never; edit: EditExpenseForm })) {
   const t = useCopy();
   const { hasProAccess, openPro } = usePro();
@@ -114,7 +117,11 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
   const [editor, setEditor] = useState<ExpenseEditorState | undefined>(initial);
   const [loadError, setLoadError] = useState(false);
   const [name, setName] = useState(edit?.name ?? "");
-  const [openedAt] = useState(() => edit ? new Date(edit.originalDate) : new Date());
+  const [note, setNote] = useState(edit?.original.note ?? "");
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [needsCopyReview, setNeedsCopyReview] = useState(false);
+  const [savedNext, setSavedNext] = useState(false);
+  const [openedAt, setOpenedAt] = useState(() => edit ? new Date(edit.originalDate) : new Date());
   const [date, setDate] = useState(() => expenseDateInput(openedAt));
   const [dateEditing, setDateEditing] = useState(false);
   const [showPayers, setShowPayers] = useState(false);
@@ -124,9 +131,10 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
   const [dirty, setDirty] = useState(false);
-  const [id] = useState(() => edit?.original.id ?? uuid.v4());
+  const [id, setId] = useState(() => edit?.original.id ?? uuid.v4());
   const mounted = useRef(false);
   const pending = useRef(false);
+  const committedId = useRef<string>(undefined);
   const offsets = useRef<Partial<Record<FormSection, number>>>({});
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const { top } = useSafeAreaInsets();
@@ -134,14 +142,28 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
   const load = useCallback(async () => {
     setLoadError(false);
     try {
-      const result = await createActivityRepository(await getLocalDatabase()).getActivity(activityId);
+      const db = await getLocalDatabase();
+      if (duplicateId) {
+        const source = await loadExpenseDetail(activityId, duplicateId, db);
+        const draft = source && duplicateExpenseDraft(source.activity, source.expense);
+        if (!mounted.current) return;
+        if (!source || !draft) { setLoadError(true); return; }
+        setActivity(source.activity);
+        setName(draft.name);
+        setNote(draft.note);
+        setEditor(draft.editor);
+        setShowDetails(draft.editor.chargeMode === "details");
+        setNeedsCopyReview(draft.needsReview);
+        return;
+      }
+      const result = await createActivityRepository(db).getActivity(activityId);
       if (!mounted.current) return;
       setActivity(result);
       if (result?.status === "active") setEditor(createExpenseEditor(result));
     } catch {
       if (mounted.current) setLoadError(true);
     }
-  }, [activityId]);
+  }, [activityId, duplicateId]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -183,6 +205,7 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
 
   function markDirty() {
     setDirty(true);
+    setSavedNext(false);
     setSaveError(undefined);
   }
 
@@ -247,8 +270,8 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
     if (rows) setField("paymentRows", rows.map((row, at) => at === index ? { ...row, ...patch } : row));
   }
 
-  async function save() {
-    if (!activity || !editor || pending.current) return;
+  async function save(addAnother = false) {
+    if (!activity || !editor || pending.current || committedId.current === id) return;
     Keyboard.dismiss();
     setAttempted(true);
     setSaveError(undefined);
@@ -281,14 +304,33 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
     setSaving(true);
     try {
       if (edit) {
-        const message = await edit.onPreview(expense.value);
+        const message = await edit.onPreview({ ...expense.value, note: note.trim() });
         if (mounted.current) setSaveError(message);
         return;
       }
       const repository = createFinanceRepository(await getLocalDatabase(), hasProAccess, hasVerifiedProAccess);
-      const result = await repository.createExpense(activityId, occurredAt, expense.value);
+      const result = await repository.createExpense(activityId, occurredAt, { ...expense.value, ...(note.trim() ? { note: note.trim() } : {}) });
       if (!mounted.current) return;
-      if (result.ok) onSaved?.();
+      if (result.ok) {
+        committedId.current = id;
+        if (!addAnother) { onSaved?.(); return; }
+        const next = new Date();
+        setId(uuid.v4());
+        setOpenedAt(next);
+        setDate(expenseDateInput(next));
+        setDateEditing(false);
+        setEditor(createExpenseEditor(activity));
+        setName("");
+        setNote("");
+        setAttempted(false);
+        setShowDetails(false);
+        setShowPayers(false);
+        setOpenPaymentRow(undefined);
+        setDirty(false);
+        setNeedsCopyReview(false);
+        setSavedNext(true);
+        scroll.current?.scrollTo({ y: 0, animated: false });
+      }
       else setSaveError(result.error.field === "merchantPayment" ? merchantPaymentError(result.error.code, paymentCopy)
         : result.error.code === "PRO_REQUIRED" ? advancedSplitCopy(language).locked : storageMessage(t, result.error.code));
     } catch {
@@ -371,13 +413,20 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
               <Text style={[styles.caption, styles.badge]}>{t("進行中 ·") + " "}{activity.currency}</Text>
             </View>}
 
+            {!edit && <ExpenseTemplatesEntry onPress={() => setShowTemplates(true)} />}
+
             <Card onLayout={offset("basic")} plain={isEditing}>
               <View style={styles.field}>
                 <Text style={styles.label}>{t("費用名稱 *")}</Text>
+                {needsCopyReview && <Text accessibilityRole="alert" style={styles.inputText}>{t("請重新選擇分攤成員及付款人。")}</Text>}
+                {savedNext && <Text accessibilityLiveRegion="polite" style={styles.inputText}>{t("費用已儲存，可新增下一筆。")}</Text>}
                 <TextInput accessibilityLabel={t("費用名稱")} value={name} onChangeText={(value) => { setName(value); markDirty(); }}
                   placeholder={t("輸入費用名稱")} placeholderTextColor={colors.muted} onFocus={onInputFocus} style={styles.input} />
                 <ErrorText message={attempted && !name.trim() ? t("請輸入費用名稱。") : undefined} />
               </View>
+                <TextInput accessibilityLabel={t("備註（選填）")} placeholder={t("備註（選填）")} placeholderTextColor={colors.muted}
+                  value={note} maxLength={500} multiline onFocus={onInputFocus} style={styles.input}
+                  onChangeText={(value) => { setNote(value); markDirty(); }} />
               {!edit && dateField}
             </Card>
 
@@ -597,14 +646,26 @@ export function CreateExpenseScreen({ activityId, onBack, onSaved, edit }: {
           </>
         )}
       </ScrollView>
+      {showTemplates && activity && <ExpenseTemplatesSheet onBack={() => setShowTemplates(false)} onSelect={(template) => {
+        const fields = templateFields(template, activity.currency);
+        setName(fields.name);
+        if (fields.amount !== undefined) updateEditor({ finalTotal: fields.amount, chargeMode: "finalTotal" });
+        markDirty();
+        setShowTemplates(false);
+      }} />}
       <View style={styles.footer}>
         <View style={styles.footerContent}>
           <ErrorText message={saveError} />
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !formReady || saving || multiBlocked, busy: saving }}
             disabled={!formReady || saving || multiBlocked} onPress={() => { void save(); }}
             style={({ pressed }) => [styles.saveButton, (pressed || !formReady || saving || multiBlocked) && styles.dimmed]}>
-            <Text style={styles.saveText}>{edit ? (saving ? t("正在計算…") : t("預覽更正影響")) : (saving ? t("正在儲存…") : t("儲存費用"))}</Text>
+            <Text style={styles.saveText}>{edit ? (saving ? t("正在計算…") : t("預覽更正影響")) : (saving ? t("正在儲存…") : t("儲存"))}</Text>
           </Pressable>
+          {!edit && <Pressable accessibilityRole="button" disabled={!formReady || saving || multiBlocked}
+            onPress={() => void save(true)} style={[styles.saveButton, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+              (!formReady || saving || multiBlocked) && styles.dimmed]}>
+            <Text style={[styles.saveText, { color: colors.ink }]}>{t("儲存並新增下一筆")}</Text>
+          </Pressable>}
         </View>
       </View>
     </KeyboardAvoidingView>

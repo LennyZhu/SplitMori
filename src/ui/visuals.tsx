@@ -39,6 +39,7 @@ const paths = {
   home: "M2.5 10.5 12 2.75l9.5 7.75h-2v10h-5v-6h-5v6h-5v-10Z",
   calendar: "M4 8.5h16M8 3v4m8-4v4M8 12h3m-3 4h6",
   records: "M4 6h16M4 11h16M4 16h10",
+  bookmark: "M6 4h12v16l-6-4-6 4V4Z",
   receipt: "M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21V3Zm4 5h6m-6 4h6",
   activity: "M4 7h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 7Zm4 0V4h8v3M7 7v13M17 7v13",
   clock: "M12 7v5l3.5 2",

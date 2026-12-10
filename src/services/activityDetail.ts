@@ -6,10 +6,13 @@ import { createFinanceRepository, projectCurrentExpenses, type FinanceExpense } 
 import { merchantPaymentsOf } from "../domain/balance.ts";
 import { withActivityReadSnapshot } from "./activityList.ts";
 
-type ActivityExpenseRow = {
+export type ActivityExpenseRow = {
   readonly id: string;
   readonly name: string;
   readonly payerName: string;
+  readonly payerIds: readonly string[];
+  readonly note?: string;
+  readonly sequence: number;
   readonly splitMode: FinanceExpense["splitMode"];
   readonly occurredAt: number;
   readonly grossMinor: number;
@@ -50,12 +53,13 @@ export function loadActivityDetail(activityId: string, database?: LocalDatabase,
     const memberNames = new Map(activity.members.map(({ id, displayName }) => [id, displayName]));
     const memberName = (id: string) => memberNames.get(id) ?? t("未知成員");
     const effectiveByExpense = new Map(balanceSnapshot.effectiveExpenses.map((expense) => [expense.expenseId, expense.effectiveTotalMinor]));
-    const expenses = projectCurrentExpenses(events, revisions).map(({ expense, occurredAt }, index): ActivityExpenseRow => {
+    const expenses = projectCurrentExpenses(events, revisions).map(({ expense, occurredAt, sequence }, index): ActivityExpenseRow => {
       const grossMinor = expense.split.total.amountMinor;
       const effectiveMinor = effectiveByExpense.get(expense.id);
       if (effectiveMinor === undefined) throw new Error("Missing effective expense in the activity ledger");
       return {
         id: expense.id, name: expense.name ?? t("費用 {0}", index + 1), occurredAt: expense.expenseDate ?? occurredAt, splitMode: expense.splitMode,
+        note: expense.note, sequence, payerIds: merchantPaymentsOf(expense).map(({ memberId }) => memberId),
         payerName: merchantPaymentsOf(expense).map(({ memberId }) => memberName(memberId)).join(language === "en" ? ", " : "、"), grossMinor, effectiveMinor,
         refundMinor: grossMinor - effectiveMinor,
       };

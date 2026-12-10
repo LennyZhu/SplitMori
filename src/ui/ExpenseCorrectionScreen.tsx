@@ -1,3 +1,6 @@
+import { ExpenseTemplatesEntry, ExpenseTemplatesSheet } from "./ExpenseTemplatesSheet.tsx";
+import { getLocalDatabase } from "../data/database.ts";
+import { createExpenseTemplateRepository } from "../data/expenseTemplates.ts";
 import { formatUiCount, formatUiDate, splitModeLabel } from "../services/localizedCopy.ts";
 import type { Copy } from "../services/localizedCopy.ts";
 import { useCopy } from "./useCopy.ts";
@@ -143,6 +146,7 @@ function Detail({ data, money, nameFor, onHistory, onRefundHistory }: {
         <Text accessibilityRole="header" style={styles.name}>{label(t, expense)}</Text>
         <Text style={styles.total}>{money(expense.split.total.amountMinor)}</Text>
         <Text style={styles.caption}>{dateText(t, data.expenseDate)} · v{data.currentVersion}</Text>
+        {!!expense.note && <Text style={styles.caption}>{expense.note}</Text>}
       </Card>
       {data.editBlocker && <Notice>{data.editBlocker === "PRO_REQUIRED"
         ? merchantPaymentsOf(expense).length > 1 ? paymentCopy.proRequired : copy.locked
@@ -346,8 +350,8 @@ function History({ data, saved, money, nameFor }: {
   );
 }
 
-export function ExpenseCorrectionScreen({ activityId, expenseId, onBack, onViewSettlement }: {
-  activityId: string; expenseId: string; onBack: () => void; onViewSettlement: () => void;
+export function ExpenseCorrectionScreen({ activityId, expenseId, onBack, onViewSettlement, onDuplicate }: {
+  activityId: string; expenseId: string; onBack: () => void; onViewSettlement: () => void; onDuplicate: () => void;
 }) {
   const t = useCopy();
   const { hasProAccess, openPro } = usePro();
@@ -371,6 +375,36 @@ export function ExpenseCorrectionScreen({ activityId, expenseId, onBack, onViewS
   const request = useRef<ReviewedExpenseCorrectionRequest>(undefined);
   const pending = useRef(false);
   const readId = useRef(0);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const templatePending = useRef(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateFeedback, setTemplateFeedback] = useState<"created" | "existing" | "failed">();
+
+  function offerTemplate() {
+    if (!data || templatePending.current) return;
+    const { expense } = data;
+    const name = label(t, expense);
+    async function saveTemplate(includeAmount: boolean) {
+      if (templatePending.current) return;
+      templatePending.current = true;
+      setSavingTemplate(true);
+      try {
+        const repository = createExpenseTemplateRepository(await getLocalDatabase());
+        setTemplateFeedback(await repository.create(uuid.v4(), name, includeAmount ? expense.split.total : undefined));
+      } catch {
+        setTemplateFeedback("failed");
+      } finally {
+        templatePending.current = false;
+        setSavingTemplate(false);
+      }
+    }
+    Alert.alert(t("儲存為模板"), name, [
+      { text: t("儲存名稱和金額"), onPress: () => void saveTemplate(true) },
+      { text: t("只儲存名稱"), onPress: () => void saveTemplate(false) },
+      { text: t("取消"), style: "cancel" },
+    ]);
+  }
+
 
   const reload = useCallback(async () => {
     const id = ++readId.current;
@@ -491,8 +525,18 @@ export function ExpenseCorrectionScreen({ activityId, expenseId, onBack, onViewS
           primary={{ label: canRegister ? merchantRefundCopy(t).register : merchantRefundCopy(t).viewHistory,
             action: () => setRefundRoute(canRegister ? "register" : "history") }} />)}>
       {data ? (page === "history" ? <History data={data} saved={saved} money={money} nameFor={nameFor} />
-        : <Detail data={data} money={money} nameFor={nameFor} onHistory={() => setPage("history")}
-          onRefundHistory={() => setRefundRoute("history")} />)
+        : <>
+          <Detail data={data} money={money} nameFor={nameFor} onHistory={() => setPage("history")}
+            onRefundHistory={() => setRefundRoute("history")} />
+          {templateFeedback && <Notice alert={templateFeedback === "failed"}>{templateFeedback === "created" ? t("模板已儲存。")
+            : templateFeedback === "existing" ? t("相同模板已存在。") : t("未能操作模板，請檢查名稱或重試。")}</Notice>}
+          <ButtonPair secondary={{ label: t("儲存為模板"), action: offerTemplate }}
+            primary={{ label: t("複製費用"), action: onDuplicate, disabled: data.activity.status !== "active" }} />
+          <ExpenseTemplatesEntry manage disabled={savingTemplate} onPress={() => {
+            if (!templatePending.current) setShowTemplates(true);
+          }} />
+          {showTemplates && <ExpenseTemplatesSheet onBack={() => setShowTemplates(false)} />}
+        </>)
         : readError ? <>
           {saved && <Notice>{t("更正已儲存。暫時無法讀取最新詳情。")}</Notice>}
           <ConversionReadError retry={() => { void reload(); }} />
